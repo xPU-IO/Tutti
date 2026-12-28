@@ -1,8 +1,8 @@
 # GPU Vendor Porting Guide (Tutti `cuda_like` Framework)
 
 This document describes the three-layer GPU-vendor abstraction in Tutti
-and the integration steps a new vendor (MUSA / MACA / future) must follow
-to plug their device compiler + runtime SDK into the project.
+and the integration steps a new vendor (MUSA / MACA / Iluvatar CoreX / future)
+must follow to plug their device compiler + runtime SDK into the project.
 
 ## Audience
 
@@ -32,7 +32,7 @@ to plug their device compiler + runtime SDK into the project.
 ```
 
 A single profile is selected at CMake configure time
-(`-DTUTTI_ACCELERATOR=CUDA|HOST|MUSA|MACA`). The build is single-vendor
+(`-DTUTTI_ACCELERATOR=CUDA|HOST|COREX|MUSA|MACA`). The build is single-vendor
 (no runtime coexistence). Each profile wires its own:
 
 - Runtime API surface (cudaMalloc / cudaMemcpy / cudaStream_t / ...)
@@ -268,6 +268,50 @@ in Tutti's architecture, `map.c` calls through the `peer_memory_ops`
 function-pointer table, so the signature is fixed by
 `peer_memory.h`. The Metax implementation of `peer_memory_ops` handles
 the API differences internally; `map.c` is not modified.
+
+## Iluvatar CoreX (`COREX`) port
+
+Reference implementation of a port where the vendor compiler is CUDA-like but
+not CUDA (`clang++ -x ivcore`, ivcore11 / CoreX 5.1.0 SDK, 5.1.0 runtime).
+Files and decisions:
+
+| Layer | File | Notes |
+|---|---|---|
+| A | `csrc/cmake/accelerators/COREX.cmake` | compiles `.cu` sources with `-x ivcore`; pins the SDK include dir and `libcudart`/`libcuda` |
+| A | `csrc/include/tutti/cuda_like.h` | `TUTTI_USE_COREX` selector; delegates to `gpu_vendor/iluvatar.h` |
+| A | `csrc/include/tutti/gpu_vendor/iluvatar.h` | CUDA-compatible SDK headers + `corex_atomic.h` (libcu++ rejects ivcore11); `__threadfence_system`/`__nanosleep` workarounds |
+| B | `csrc/include/tutti/gpu_vendor/iluvatar_primitives.h` | `TUTTI_*` macro layer: passthrough + device-scope fence + `clock64()` timer fallback |
+| B | `csrc/data_paths/local_nvme/io/tutti_gpu_primitives.cuh` | includes `iluvatar_primitives.h` for `TUTTI_USE_COREX` |
+| B | `csrc/device_manager/nvme/libnvm/include/nvm_util.h` | `lane_id`/`warp_id` derived from `threadIdx` and `warpSize` (ivcore rejects `%laneid`/`%warpid` PTX) |
+| C | `libnvm` headers | minimal fork: only `nvm_types.h` gains the `nvm_atomic_*` type definitions for typedef consumers; no vendor `cuda.h` shim |
+| P2P | `kernel_modules/snvme/peer_memory/iluvatar.c` | `peer_memory_ops` over `rdma_itr_p2p_*` (`__symbol_get`) |
+
+### Semantic gaps (verified by litmus probes, not by "it compiles")
+
+1. `__threadfence_system()` does not compile (`llvm.nvvm.membar.sys` cannot be
+   selected). The port substitutes device-scope `__threadfence()` **and** the
+   NVMe doorbell writes stay `volatile` (kop=1). Gate 0 ablation shows both are
+   necessary: in a persistent kernel, removing the fence yields NVMe status
+   `0x0B` on the first batch, and turning the doorbell into a plain store hangs.
+2. No `%smid` PTX: `get_smid()` returns 0. This helper has no call site in
+   Tutti's data path (queue selection uses `blockIdx`/`threadIdx` in
+   `nvme_submit_primitives.cuh`), so it is an API-completeness fallback rather
+   than a behavioural change; a vendor that does call it must re-check affinity.
+3. Hardware `warpSize` is 64, while `__ballot_sync` / `__activemask` only cover
+   the low 32 lanes and `__shfl_sync` ignores the `mask` argument. Tutti's
+   kernels must therefore not rely on 64-lane ballots.
+4. `__nanosleep` is absent; the shim degrades it to a no-op (pacing only).
+
+### Verification status
+
+- Verified with the CoreX 5.1.0 SDK (clang 22.1.0git) and ixdriver master
+  5.1.0 UMD/KMD:
+  - `ctest -LE hardware --output-on-failure`: 31/31 passed.
+  - `pytest tests/python -q`: 924 passed, 3 skipped.
+- The shared-file edits are `#if defined(TUTTI_USE_COREX)` branches only;
+  `peer_memory/nvidia.c` and `metax.c` are untouched.
+- CoreX peer memory does not register a force-release callback, so snvme cannot
+  observe GPU-side page reclaim. Long-running daemons need a driver-side fix.
 
 ## Verification
 

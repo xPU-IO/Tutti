@@ -124,20 +124,25 @@ void submit_one_kernel(const DeviceSubmitEntry* entries,
     const std::uint32_t tid = TUTTI_THREAD_IDX_X + TUTTI_BLOCK_IDX_X * TUTTI_BLOCK_DIM_X;
     if (tid >= count) return;
 
-    const DeviceSubmitEntry e = entries[tid];
+    // -O0 codegen: copying the POD struct emits a memcpy call, and an
+    // un-inlined __device__ call lowers to PCSWAP SRF (XID 22). Read the
+    // fields individually so every access is a plain load.
+    const DeviceTargetHandle* target = entries[tid].target;
+    const std::uint64_t target_offset = entries[tid].target_offset;
+    const std::uint32_t direction = entries[tid].direction;
     EntryCompletionStatus* s = status ? &status[tid] : nullptr;
 
     // Round 16 S6 (REQUIRED 0): kernel single-path — ALWAYS read
     // prp1/prp2/data_length from the GPU-resident AddressDescriptor.
     // The dual-path `if (e.prp_entry != nullptr)` branch is gone.
-    const AddressDescriptor* desc = e.prp_entry;
-    if (e.direction == 0) {
-        submit_read_one(e.target, desc->prp1, desc->prp2,
-                        e.target_offset, desc->data_length,
+    const AddressDescriptor* desc = entries[tid].prp_entry;
+    if (direction == 0) {
+        submit_read_one(target, desc->prp1, desc->prp2,
+                        target_offset, desc->data_length,
                         s, cq_poll_budget, inject_flag);
     } else {
-        submit_write_one(e.target, desc->prp1, desc->prp2,
-                         e.target_offset, desc->data_length,
+        submit_write_one(target, desc->prp1, desc->prp2,
+                         target_offset, desc->data_length,
                          s, cq_poll_budget, inject_flag);
     }
 }
@@ -166,19 +171,24 @@ void submit_one_kernel_pool(const DeviceSubmitEntry* entries,
     if (tid >= total_workers) return;
 
     for (;;) {
-        const std::uint32_t idx = atomicAdd(next_task, 1u);
+        // 2026-12-13: direct NVVM atomic (ATOM.ADD at -O0); see
+        // tutti/gpu_vendor/corex_atomic_intrinsics.h.
+        const std::uint32_t idx = TUTTI_ATOMIC_ADD(next_task, 1u);
         if (idx >= count) return;
 
-        const DeviceSubmitEntry e = entries[idx];
+        // -O0: read fields individually; a struct copy is a memcpy call.
+        const DeviceTargetHandle* target = entries[idx].target;
+        const std::uint64_t target_offset = entries[idx].target_offset;
+        const std::uint32_t direction = entries[idx].direction;
         EntryCompletionStatus* s = status ? &status[idx] : nullptr;
-        const AddressDescriptor* desc = e.prp_entry;
-        if (e.direction == 0) {
-            submit_read_one(e.target, desc->prp1, desc->prp2,
-                            e.target_offset, desc->data_length,
+        const AddressDescriptor* desc = entries[idx].prp_entry;
+        if (direction == 0) {
+            submit_read_one(target, desc->prp1, desc->prp2,
+                            target_offset, desc->data_length,
                             s, cq_poll_budget, inject_flag);
         } else {
-            submit_write_one(e.target, desc->prp1, desc->prp2,
-                             e.target_offset, desc->data_length,
+            submit_write_one(target, desc->prp1, desc->prp2,
+                             target_offset, desc->data_length,
                              s, cq_poll_budget, inject_flag);
         }
     }

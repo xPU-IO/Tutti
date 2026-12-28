@@ -8,6 +8,23 @@
 #define __host__
 #endif
 
+/*
+ * Inline specifier for the SQE helpers below.
+ *
+ * CoreX ivcore at -O0 emits an out-of-line call for plain `inline`, and an
+ * un-inlined __device__ call lowers to PCSWAP SRF, which the GPU rejects
+ * with XID 22.  Force inlining for the CoreX profile only; every other
+ * toolchain keeps libnvm's upstream `static inline`.
+ */
+#if defined(TUTTI_USE_COREX)
+#ifndef __forceinline__
+#define __forceinline__ inline
+#endif
+#define NVM_CMD_INLINE static __forceinline__
+#else
+#define NVM_CMD_INLINE static inline
+#endif
+
 #include <nvm_util.h>
 #include <nvm_types.h>
 #include <stddef.h>
@@ -54,7 +71,7 @@ enum nvm_admin_command_set
  * This prevents reserved/control DWORDs from carrying stack garbage.
  * Must be called before nvm_cmd_header / nvm_cmd_data_ptr / nvm_cmd_rw_blks.
  */
-__device__ __host__ static inline
+__device__ __host__ NVM_CMD_INLINE
 void nvm_cmd_clear(nvm_cmd_t* cmd)
 {
     memset(cmd, 0, sizeof(nvm_cmd_t));
@@ -64,7 +81,7 @@ void nvm_cmd_clear(nvm_cmd_t* cmd)
 /*
  * Set command's DWORD0 and DWORD1
  */
-__device__ __host__ static inline
+__device__ __host__ NVM_CMD_INLINE
 void nvm_cmd_header(nvm_cmd_t* cmd, uint16_t cid, uint8_t opcode, uint32_t ns_id)
 {
     cmd->dword[0] = ((uint32_t) cid << 16) | (0x00 << 14) | (0x00 << 8) | (opcode & 0x7f);
@@ -76,7 +93,7 @@ void nvm_cmd_header(nvm_cmd_t* cmd, uint16_t cid, uint8_t opcode, uint32_t ns_id
 /*
  * Set command's DPTR field (DWORD6-9)
  */
-__device__ __host__ static inline
+__device__ __host__ NVM_CMD_INLINE
 void nvm_cmd_data_ptr(nvm_cmd_t* cmd, uint64_t prp1, uint64_t prp2)
 {
     cmd->dword[0] &= ~( (0x03 << 14) | (0x03 << 8) );
@@ -92,7 +109,7 @@ void nvm_cmd_data_ptr(nvm_cmd_t* cmd, uint64_t prp1, uint64_t prp2)
 /*
  * Set command's block fields (DWORD10-12)
  */
-__device__ __host__ static inline
+__device__ __host__ NVM_CMD_INLINE
 void nvm_cmd_rw_blks(nvm_cmd_t* cmd, uint64_t start_lba, uint16_t n_blks)
 {
     cmd->dword[10] = start_lba;

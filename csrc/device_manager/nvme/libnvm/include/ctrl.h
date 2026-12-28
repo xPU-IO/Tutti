@@ -24,7 +24,11 @@
 #include <cstdlib>
 #include <algorithm>
 #include <vector>
+#if defined(TUTTI_USE_COREX)
+#include <tutti/gpu_vendor/corex_atomic.h>
+#else
 #include <cuda/atomic>
+#endif
 #include <tutti/accelerator_device_guard.h>
 #include "file.h"
 #include "queue.h"

@@ -1,3 +1,4 @@
+tutti_mark_cu_sources()
 # NVMeService examples: daemon + client smoke test.
 #
 # daemon: brings up libnvm controllers as the chrdev/bind owner and

@@ -48,6 +48,8 @@
 // ---------------------------------------------------------------------------
 #define TUTTI_ATOMIC_ADD(ptr,v)   atomicAdd((ptr),(v))
 #define TUTTI_ATOMIC_CAS(ptr,exp,des) atomicCAS((ptr),(exp),(des))
+#define TUTTI_ATOMIC_EXCH(ptr,v)  atomicExch((ptr),(v))
+#define TUTTI_ATOMIC_SUB(ptr,v)   atomicSub((ptr),(v))
 
 // ---------------------------------------------------------------------------
 // Warp intrinsics — accepted by cu-bridge as-is

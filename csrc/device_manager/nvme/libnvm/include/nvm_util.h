@@ -202,6 +202,12 @@ __forceinline__ __device__ uint32_t lane_id()
 {
 #if defined(TUTTI_USE_MACA)
     return __lane_id();
+#elif defined(TUTTI_USE_COREX)
+    // CoreX clang rejects the '%laneid' PTX escape in inline asm.  ivcore11
+    // warps are 64 lanes wide (cudaDeviceProp.warpSize == 64), so the lane id
+    // must be taken modulo warpSize, not masked to 5 bits; otherwise lanes
+    // 32..63 alias lanes 0..31.  See knowledge base 04-semantic-litmus.
+    return threadIdx.x % warpSize;
 #else
     uint32_t ret;
     asm volatile ("mov.u32 %0, %laneid;" : "=r"(ret));
@@ -211,7 +217,10 @@ __forceinline__ __device__ uint32_t lane_id()
 
 __forceinline__ __device__ unsigned warp_id()
 {
-#if defined(TUTTI_USE_MACA)
+#if defined(TUTTI_USE_MACA) || defined(TUTTI_USE_COREX)
+    // Neither profile exposes %warpid: MUSA/MACA have no such instruction and
+    // ivcore11 has no %warpid PTX; derive it from the block shape and the
+    // compiler's warpSize.
     unsigned tid = threadIdx.x
                  + threadIdx.y * blockDim.x
                  + threadIdx.z * blockDim.x * blockDim.y;
@@ -225,7 +234,11 @@ __forceinline__ __device__ unsigned warp_id()
 }
 
 __forceinline__ __device__ uint32_t get_smid() {
-#if defined(TUTTI_USE_MACA)
+#if defined(TUTTI_USE_MACA) || defined(TUTTI_USE_COREX)
+    // No %smid on either profile.  This helper has no call site in Tutti's
+    // data path (queue selection uses blockIdx/threadIdx in
+    // nvme_submit_primitives.cuh), so returning 0 keeps the API total without
+    // changing queue affinity.
     return 0;
 #else
      uint32_t ret;

@@ -1,8 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
 
+import torch
 from setuptools import setup
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension
+
+# CoreX's clang needs the ivcore language selector on every .cu source;
+# torch's CoreX path does not add it automatically.
+_nvcc_args = ["-O3"]
+if getattr(torch, "corex", False):
+    _nvcc_args += ["-x", "ivcore"]
 
 # torch selects the architectures of visible GPUs by default. For builds
 # without a GPU, set TORCH_CUDA_ARCH_LIST explicitly for the deployment target.
@@ -30,7 +37,7 @@ setup(
             include_dirs=["csrc"],
             extra_compile_args={
                 "cxx": ["-O3"],
-                "nvcc": ["-O3"],
+                "nvcc": _nvcc_args,
             },
         )
     ],

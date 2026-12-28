@@ -34,23 +34,27 @@ void submit_no_wait_kernel_pool(const StripedDeviceSubmitEntry* entries,
     const std::uint32_t tid = TUTTI_THREAD_IDX_X + TUTTI_BLOCK_IDX_X * TUTTI_BLOCK_DIM_X;
     if (tid >= total_workers) return;
     for (;;) {
-        const std::uint32_t idx = atomicAdd(next_task, 1u);
+        const std::uint32_t idx = TUTTI_ATOMIC_ADD(next_task, 1u);
         if (idx >= count) {
-            if (idx == count + total_workers - 1u) atomicExch(next_task, 0u);
+            if (idx == count + total_workers - 1u) TUTTI_ATOMIC_EXCH(next_task, 0u);
             return;
         }
-        const StripedDeviceSubmitEntry e = entries[idx];
-        if (e.dev_idx >= num_devs) {
+        // -O0 codegen: a whole-struct copy emits memcpy and an un-inlined
+        // __device__ call lowers to PCSWAP SRF (XID 22); read fields directly.
+        const std::uint32_t dev_idx = entries[idx].dev_idx;
+        const std::uint32_t direction = entries[idx].direction;
+        const std::uint64_t shard_offset = entries[idx].shard_offset;
+        const AddressDescriptor* desc = entries[idx].prp_entry;
+        if (dev_idx >= num_devs) {
             status[idx].result = 1;
             status[idx].nvme_status_dword3 = 0;
             async_io::finish_entry(tables, slot);
             continue;
         }
-        const AddressDescriptor* desc = e.prp_entry;
         async_io::submit_no_wait(
-            tables, dev_table[e.dev_idx], desc->prp1, desc->prp2, e.shard_offset,
+            tables, dev_table[dev_idx], desc->prp1, desc->prp2, shard_offset,
             desc->data_length,
-            static_cast<std::uint8_t>(e.direction == 0 ? NVM_IO_READ : NVM_IO_WRITE),
+            static_cast<std::uint8_t>(direction == 0 ? NVM_IO_READ : NVM_IO_WRITE),
             slot, batch_id, idx, &status[idx], 0);
     }
 }

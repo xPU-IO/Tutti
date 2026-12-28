@@ -342,9 +342,11 @@ class PagedTransferHooks:
         # torch.tensor(..., pin_memory=True) 都会走一次 cudaHostAlloc
         # （pin/unpin 页表），实测每 chunk 约 0.5ms——39 chunk 的首个
         # 写入波次因此有约 20ms 的 pthread_create/join 抖动，正好压在
-        # 层 0→1 的计算下发路径上。调用点在前向线程上串行，单缓冲
-        # 复用即可。
-        self._slot_host: torch.Tensor | None = None
+        # 层 0→1 的计算下发路径上。H2D 是异步的，复用前必须确认上一次
+        # 拷贝已读完 host 缓冲，因此每个缓冲配一个完成事件，未完成时
+        # 另分配一个，避免覆盖仍在 DMA 中的数据。
+        self._slot_hosts: list[torch.Tensor] = []
+        self._slot_host_events: list[torch.cuda.Event | None] = []
 
     def gather(self, keys, layer_idx: int, block_tables, slots):
         """源侧搬运：paged 池一层段 → staging 槽（写入批发起前调用）。"""
@@ -426,6 +428,18 @@ class PagedTransferHooks:
                 (block_ids, offsets), staging_view.to(paged.device)
             )
 
+    def _acquire_slot_host(self, length: int) -> int:
+        """取一个可安全覆写的 pinned 暂存下标（其 H2D 拷贝已完成）。"""
+        for idx, host in enumerate(self._slot_hosts):
+            event = self._slot_host_events[idx]
+            if host.numel() >= length and (event is None or event.query()):
+                return idx
+        self._slot_hosts.append(
+            torch.empty(max(length, 1), dtype=torch.int64, pin_memory=True)
+        )
+        self._slot_host_events.append(None)
+        return len(self._slot_hosts) - 1
+
     def _slot_mapping(self, blocks) -> torch.Tensor:
         """块表 → 逐 token 平铺槽号（块号 × 块大小 + 块内偏移）。"""
         key = tuple(blocks)
@@ -435,18 +449,17 @@ class PagedTransferHooks:
             # upload and appears as cudaStreamSynchronize in the layer-0
             # scatter path. Stage the tiny index vector in pinned host memory
             # and enqueue its copy on the active read-copy stream instead.
-            # The pinned buffer is reused across calls: a fresh
-            # pin_memory=True tensor per call costs a cudaHostAlloc each time.
-            host = self._slot_host
-            if host is None or host.numel() < len(key):
-                host = torch.empty(
-                    max(len(key), 1), dtype=torch.int64, pin_memory=True
-                )
-                self._slot_host = host
-            host_ids = host[:len(key)]
+            host_idx = self._acquire_slot_host(len(key))
+            host_ids = self._slot_hosts[host_idx][:len(key)]
             host_ids.copy_(torch.tensor(key, dtype=torch.int64))
             ids = torch.empty_like(host_ids, device=self._device)
             ids.copy_(host_ids, non_blocking=True)
+            if self._device.type == "cuda":
+                event = self._slot_host_events[host_idx]
+                if event is None:
+                    event = torch.cuda.Event()
+                    self._slot_host_events[host_idx] = event
+                event.record(torch.cuda.current_stream(device=self._device))
             offsets = torch.arange(
                 self._block_size, dtype=torch.int64, device=self._device
             )

@@ -51,6 +51,7 @@ struct QueuePair
     BufferPtr           cq_head_mark;
     //BufferPtr           cq_tail_mark;
     BufferPtr           cq_pos_locks;
+    BufferPtr           cq_retired;
     BufferPtr             prp_list;
     //BufferPtr           cq_clean_cid;
 
@@ -83,6 +84,17 @@ struct QueuePair
         //this->cq.tail_mark = (padded_struct*) this->cq_tail_mark.get();
         this->cq.qs_minus_1 = this->cq.qs - 1;
         this->cq.qs_log2 = (uint32_t) std::log2(this->cq.qs);
+        this->sq.orphan_abs = 0;
+        this->sq.orphan_since = 0;
+        this->cq.orphan_abs = 0;
+        this->cq.orphan_since = 0;
+        this->cq_retired = createBuffer(NVM_RETIRED_RING * 3u * sizeof(uint32_t), cudaDevice);
+        this->cq.retired = (volatile uint32_t*) this->cq_retired.get();
+        this->cq.retired_head = 0;
+        this->cq.orphan_retired = 0;
+        this->sq.retired = nullptr;
+        this->sq.retired_head = 0;
+        this->sq.orphan_retired = 0;
         this->cq_pos_locks = createBuffer(this->cq.qs * sizeof(padded_struct), cudaDevice);
         this->cq.pos_locks = (padded_struct*) this->cq_pos_locks.get();
 

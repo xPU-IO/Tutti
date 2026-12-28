@@ -218,7 +218,7 @@ Status TuttiRuntimeSpec::validate() const {
     // 1. Top-level fields.
     const std::string profile = tutti::detail::upper_ascii(accelerator.profile);
     if (profile != "HOST" && profile != "CUDA" &&
-        profile != "MUSA" && profile != "MACA") {
+        profile != "MUSA" && profile != "MACA" && profile != "COREX") {
         return detail::invalid_spec("accelerator.profile is unknown: " +
                                     accelerator.profile);
     }

@@ -243,7 +243,8 @@ bool allocate_device_buffer(std::uint64_t size, DeviceBuffer& buffer) {
 
 bool submit_and_wait(tutti::StorageRuntime& runtime,
                      const std::vector<tutti::IoRequest>& requests,
-                     const tutti::HostSubmitContext& context) {
+                     const tutti::HostSubmitContext& context,
+                     std::uint64_t* confirmed_bytes = nullptr) {
     auto submitted = runtime.submit(requests.data(), requests.size(), context);
     bool accepted = submitted.initial_states.size() == requests.size();
     if (accepted) {
@@ -276,7 +277,34 @@ bool submit_and_wait(tutti::StorageRuntime& runtime,
 
     const tutti::Status released = runtime.release_io(io);
     if (!released.ok()) print_status("release_io", released);
+    if (confirmed_bytes != nullptr) {
+        *confirmed_bytes = waited.result.has_value()
+                               ? waited.result->detail.confirmed_bytes
+                               : 0;
+    }
     return submitted.status.ok() && accepted && ok && released.ok();
+}
+
+// CRC32 (IEEE 802.3) over the full buffer; printed by both truth and readback
+// so a failing field report can be compared against an archived digest.
+std::uint32_t crc32_ieee(const std::vector<unsigned char>& data) {
+    static std::uint32_t table[256];
+    static bool table_ready = false;
+    if (!table_ready) {
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int bit = 0; bit < 8; ++bit) {
+                c = (c & 1u) != 0u ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            }
+            table[i] = c;
+        }
+        table_ready = true;
+    }
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char byte : data) {
+        crc = table[(crc ^ byte) & 0xFFu] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFu;
 }
 
 bool verify_contents(const std::vector<unsigned char>& expected,
@@ -356,23 +384,74 @@ bool run_io(tutti::StorageRuntime& runtime, const Options& options,
                             scratch.per_file_sizes[index]};
             memory_offset += scratch.per_file_sizes[index];
         }
-        if (!submit_and_wait(runtime, batch, context)) break;
-
-        if (!check_cuda(cudaMemset(buffer.aligned, 0,
-                                   static_cast<std::size_t>(options.io_size)),
-                        "cudaMemset")) {
+        std::uint64_t batch_bytes = 0;
+        for (auto size : scratch.per_file_sizes) batch_bytes += size;
+        std::uint64_t write_confirmed = 0;
+        if (!submit_and_wait(runtime, batch, context, &write_confirmed)) break;
+        std::printf("[correctness] write submitted=%llu confirmed=%llu\n",
+                    static_cast<unsigned long long>(batch_bytes),
+                    static_cast<unsigned long long>(write_confirmed));
+        if (write_confirmed != batch_bytes) {
+            std::fprintf(stderr,
+                         "write byte accounting mismatch: %llu != %llu\n",
+                         static_cast<unsigned long long>(write_confirmed),
+                         static_cast<unsigned long long>(batch_bytes));
             break;
         }
-        for (auto& request : batch) request.direction = tutti::IoDirection::READ;
-        if (!submit_and_wait(runtime, batch, context)) break;
 
         std::vector<unsigned char> observed(expected.size());
-        if (!check_cuda(cudaMemcpy(observed.data(), buffer.aligned,
-                                   observed.size(), cudaMemcpyDeviceToHost),
-                        "cudaMemcpy device-to-host")) {
-            break;
+        std::vector<unsigned char> observed_again(expected.size());
+        bool double_read_equal = true;
+        bool read_ok = true;
+        for (int pass = 0; pass < 2 && read_ok; ++pass) {
+            if (!check_cuda(cudaMemset(buffer.aligned, 0,
+                                       static_cast<std::size_t>(
+                                           options.io_size)),
+                            "cudaMemset")) {
+                read_ok = false;
+                break;
+            }
+            for (auto& request : batch) {
+                request.direction = tutti::IoDirection::READ;
+            }
+            std::uint64_t read_confirmed = 0;
+            if (!submit_and_wait(runtime, batch, context, &read_confirmed)) {
+                read_ok = false;
+                break;
+            }
+            std::printf("[correctness] read#%d submitted=%llu confirmed=%llu\n",
+                        pass + 1,
+                        static_cast<unsigned long long>(batch_bytes),
+                        static_cast<unsigned long long>(read_confirmed));
+            if (read_confirmed != batch_bytes) {
+                std::fprintf(stderr,
+                             "read byte accounting mismatch: %llu != %llu\n",
+                             static_cast<unsigned long long>(read_confirmed),
+                             static_cast<unsigned long long>(batch_bytes));
+                read_ok = false;
+                break;
+            }
+            std::vector<unsigned char>& dst =
+                pass == 0 ? observed : observed_again;
+            if (!check_cuda(cudaMemcpy(dst.data(), buffer.aligned,
+                                       dst.size(), cudaMemcpyDeviceToHost),
+                            "cudaMemcpy device-to-host")) {
+                read_ok = false;
+                break;
+            }
+            if (!verify_contents(expected, dst)) {
+                read_ok = false;
+                break;
+            }
+            if (pass == 1) double_read_equal = (observed == observed_again);
         }
-        ok = verify_contents(expected, observed);
+        if (!read_ok) break;
+        std::printf("[correctness] crc32 expected=0x%08x read1=0x%08x "
+                    "read2=0x%08x double-read-identical=%s\n",
+                    crc32_ieee(expected), crc32_ieee(observed),
+                    crc32_ieee(observed_again),
+                    double_read_equal ? "yes" : "no");
+        ok = double_read_equal;
     } while (false);
 
     for (auto& target : targets) {

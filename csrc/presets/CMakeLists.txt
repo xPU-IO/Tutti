@@ -1,3 +1,4 @@
+tutti_mark_cu_sources()
 # csrc/presets/CMakeLists.txt
 #
 # Preset assembly layer — public API factory functions that construct

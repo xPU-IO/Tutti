@@ -19,8 +19,10 @@
 
 /* Get the containing struct */
 #if defined( __clang__ ) || defined( __GNUC__ )
-#define _nvm_container_of(ptr, type, member) ({                 \
-        const typeof( ((type *) 0)->member )* __mptr = (ptr);   \
+/* __typeof__ (not typeof): clang's C++ front end only exposes the GNU
+   spelling in strict -std=c++17 mode, which the CoreX profile uses. */
+#define _nvm_container_of(ptr, type, member) ({                     \
+        const __typeof__( ((type *) 0)->member )* __mptr = (ptr);   \
         (type *) (((unsigned char*) __mptr) - offsetof(type, member)); })
 #else
 #define _nvm_container_of(ptr, type, member) \

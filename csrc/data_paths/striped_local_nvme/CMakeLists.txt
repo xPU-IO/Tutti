@@ -1,3 +1,4 @@
+tutti_mark_cu_sources()
 # csrc/data_paths/striped_local_nvme/CMakeLists.txt
 #
 # Private DataPath target: StripedDataPath -- single-kernel fused submission

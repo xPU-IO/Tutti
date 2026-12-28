@@ -65,6 +65,7 @@ IoFailureKind completion_failure_kind(std::uint32_t result) {
     switch (result) {
         case 1: return IoFailureKind::RESOLVE_LBA;
         case 2: return IoFailureKind::CQ_TIMEOUT;
+        case 4: return IoFailureKind::QUEUE_WAIT_TIMEOUT;
         case 3: return IoFailureKind::NVME_CQ_ERROR;
         default: return IoFailureKind::UNKNOWN;
     }
@@ -1023,7 +1024,7 @@ Result<DataPathMemory> LocalNvmeDataPath::register_memory_impl_(
         return Result<DataPathMemory>::Failure(
             Status(StatusCode::UNSUPPORTED,
                    "register_memory: HOST profile has no device memory"));
-#elif defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_MUSA) || defined(TUTTI_USE_MACA)
+#elif defined(TUTTI_USE_ACCELERATOR)
         cudaPointerAttributes attributes{};
         const cudaError_t pointer_error =
             cudaPointerGetAttributes(&attributes, view.base);
@@ -1033,7 +1034,7 @@ Result<DataPathMemory> LocalNvmeDataPath::register_memory_impl_(
                        "register_memory: pointer ownership query failed: " +
                        std::string(cudaGetErrorString(pointer_error))));
         }
-#if defined(TUTTI_USE_CUDA)
+#if defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_COREX)
         if (attributes.type != cudaMemoryTypeDevice &&
             attributes.type != cudaMemoryTypeManaged) {
             return Result<DataPathMemory>::Failure(
@@ -1871,6 +1872,13 @@ SubmitOutcome LocalNvmeDataPath::submit_impl_(
     std::uint32_t inject_flag = 0u;
     if (test_inject_resolve_lba_failure_) inject_flag |= 0x1u;
     if (test_inject_nvme_error_)          inject_flag |= 0x2u;
+#if defined(TUTTI_USE_COREX)
+    // Test seam: per-entry stage timing recorded by the submit kernel into the
+    // status dbg_* fields (see submit_read_one). Off in production.
+    static const bool trace_io_timing =
+        std::getenv("TUTTI_IO_TIMING") != nullptr;
+    if (trace_io_timing) inject_flag |= 0x80000000u;
+#endif
     if (test_inject_launch_failure_) {
         launch_err = cudaErrorUnknown;
     } else {
@@ -2624,10 +2632,67 @@ void LocalNvmeDataPath::aggregate_completion_status_(OpEntry& op) {
         return;
     }
 
+#if defined(TUTTI_USE_COREX)
+    // TUTTI_IO_TIMING decomposition: print per-stage percentiles for the first
+    // three batches only (submit_read_one fills dbg_a..d on success).
+    {
+        static int timing_batches_printed = 0;
+        bool has_timing = false;
+        for (std::uint32_t i = 0; i < op.entry_count; ++i) {
+            if (h_status[i].result == 0 && h_status[i].dbg_d != 0u) {
+                has_timing = true;
+                break;
+            }
+        }
+        if (has_timing && timing_batches_printed < 3) {
+            ++timing_batches_printed;
+            std::vector<std::uint32_t> st[4];
+            for (auto& v : st) v.reserve(op.entry_count);
+            for (std::uint32_t i = 0; i < op.entry_count; ++i) {
+                const auto& s = h_status[i];
+                if (s.result != 0 || s.dbg_d == 0u) continue;
+                st[0].push_back(s.dbg_a);
+                st[1].push_back(s.dbg_b);
+                st[2].push_back(s.dbg_c);
+                st[3].push_back(s.dbg_d);
+            }
+            auto pct = [](std::vector<std::uint32_t>& v, double p) {
+                if (v.empty()) return 0u;
+                std::sort(v.begin(), v.end());
+                const std::size_t k =
+                    static_cast<std::size_t>(p * (v.size() - 1));
+                return v[k];
+            };
+            const std::uint32_t p50[4] = {pct(st[0], 0.5), pct(st[1], 0.5),
+                                          pct(st[2], 0.5), pct(st[3], 0.5)};
+            const std::uint32_t p90[4] = {pct(st[0], 0.9), pct(st[1], 0.9),
+                                          pct(st[2], 0.9), pct(st[3], 0.9)};
+            std::fprintf(stderr,
+                         "[tutti] IO_TIMING n=%zu resolve p50/p90=%u/%u us | "
+                         "issue %u/%u | poll %u/%u | total %u/%u us\n",
+                         st[3].size(), p50[0], p90[0], p50[1], p90[1],
+                         p50[2], p90[2], p50[3], p90[3]);
+        }
+    }
+#endif
+
     for (std::uint32_t i = 0; i < op.entry_count; ++i) {
         const auto& s = h_status[i];
         if (s.result == 0) {
             // Success — count this entry's bytes.
+            if (s.dbg_site == 9u) {
+                // Poll budget expired and the result was recovered from the
+                // retired ring: a silent multi-second stall in the submit
+                // kernel, otherwise indistinguishable from a fast success.
+                std::fprintf(stderr,
+                             "[tutti] IO_RECOVERED entry %u q=%u wait_ms=%u "
+                             "cid=%u head=%u ring=%u@%u/phase=%u ret_hits=%u "
+                             "orphans=%u issue_ms=%u head0=%u bw=%u "
+                             "(retired as orphan)\n",
+                             i, s.dbg_qidx, s.dbg_a, s.dbg_g, s.dbg_c, s.dbg_k,
+                             s.dbg_l, s.dbg_m, s.dbg_i, s.dbg_j, s.dbg_b,
+                             s.dbg_n, s.dbg_e);
+            }
             confirmed_bytes += op.entry_lengths[i];
         } else {
             any_failed = true;
@@ -2636,10 +2701,11 @@ void LocalNvmeDataPath::aggregate_completion_status_(OpEntry& op) {
                 first_failure_result = s.result;
                 first_raw_cq_status = s.nvme_status_dword3;
             }
-            if (s.result == 2) {
-                // FIX 4: a CQ timeout means the NVMe command may still be in
-                // the controller queue; mark the op so release()/shutdown()
-                // retain the PRP-list DMA mapping (conservative leak).
+            if (s.result == 2 || s.result == 4) {
+                // A CQ timeout or an expired queue wait means the NVMe command
+                // may still be in the controller queue; mark the op so
+                // release()/shutdown() retain the PRP-list DMA mapping
+                // (conservative leak).
                 op.has_timeout = true;
             }
             if (first_error.empty()) {
@@ -2650,7 +2716,54 @@ void LocalNvmeDataPath::aggregate_completion_status_(OpEntry& op) {
                         break;
                     case 2:
                         first_error = "entry " + std::to_string(i) +
-                                      ": CQ poll timeout";
+                                      ": CQ poll timeout site=" +
+                                      std::to_string(s.dbg_site) +
+                                      " q=" + std::to_string(s.dbg_qidx) +
+                                      " cid=" + std::to_string(s.dbg_a) +
+                                      " head=" + std::to_string(s.dbg_c) +
+                                      " sqhead=" + std::to_string(s.dbg_d) +
+                                      " sqtail=" + std::to_string(s.dbg_e) +
+                                      " claims=" + std::to_string(s.dbg_f) +
+                                      " hm=" + std::to_string(s.dbg_b) +
+                                      " ret_head=" + std::to_string(s.dbg_h) +
+                                      " ret_hits=" + std::to_string(s.dbg_i) +
+                                      " orphans=" + std::to_string(s.dbg_j) +
+                                      " ring=" + std::to_string(s.dbg_k) +
+                                      "@" + std::to_string(s.dbg_l) +
+                                      "/" + std::to_string(s.dbg_m) +
+                                      " headcqe=0x" + [&](){
+                                          char b[16];
+                                          std::snprintf(b, sizeof(b), "%x",
+                                                        s.dbg_n);
+                                          return std::string(b);
+                                      }();
+                        std::fprintf(stderr, "[tutti] IO_POLL_TIMEOUT %s\n",
+                                     first_error.c_str());
+                        break;
+                    case 4:
+                        // Bounded queue wait expired: report the exact wait
+                        // and the ring counters the kernel saw (the kernel
+                        // used to spin here forever).
+                        first_error = "entry " + std::to_string(i) +
+                                      ": queue wait expired site=" +
+                                      std::to_string(s.dbg_site) +
+                                      " q=" + std::to_string(s.dbg_qidx) +
+                                      " a=" + std::to_string(s.dbg_a) +
+                                      " b=" + std::to_string(s.dbg_b) +
+                                      " c=" + std::to_string(s.dbg_c) +
+                                      " d=" + std::to_string(s.dbg_d) +
+                                      " e=" + std::to_string(s.dbg_e) +
+                                      " f=" + std::to_string(s.dbg_f) +
+                                      " g=" + std::to_string(s.dbg_g) +
+                                      " h=" + std::to_string(s.dbg_h) +
+                                      " i=" + std::to_string(s.dbg_i) +
+                                      " j=" + std::to_string(s.dbg_j) +
+                                      " k=" + std::to_string(s.dbg_k) +
+                                      " l=" + std::to_string(s.dbg_l) +
+                                      " m=" + std::to_string(s.dbg_m) +
+                                      " n=" + std::to_string(s.dbg_n);
+                        std::fprintf(stderr, "[tutti] IO_WAIT_EXPIRED %s\n",
+                                     first_error.c_str());
                         break;
                     case 3:
                         first_error = "entry " + std::to_string(i) +

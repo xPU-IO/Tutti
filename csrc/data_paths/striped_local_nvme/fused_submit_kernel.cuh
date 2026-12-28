@@ -128,26 +128,30 @@ void fused_submit_kernel(const StripedDeviceSubmitEntry* entries,
     const std::uint32_t tid = TUTTI_THREAD_IDX_X + TUTTI_BLOCK_IDX_X * TUTTI_BLOCK_DIM_X;
     if (tid >= count) return;
 
-    const StripedDeviceSubmitEntry e = entries[tid];
+    // -O0 codegen: a whole-struct copy emits memcpy and an un-inlined
+    // __device__ call lowers to PCSWAP SRF (XID 22); read fields directly.
+    const std::uint32_t dev_idx = entries[tid].dev_idx;
+    const std::uint32_t direction = entries[tid].direction;
+    const std::uint64_t shard_offset = entries[tid].shard_offset;
+    const AddressDescriptor* desc = entries[tid].prp_entry;
     EntryCompletionStatus* s = status ? &status[tid] : nullptr;
     unsigned long long* t = timing ? timing + 4u * tid : nullptr;
 
     // Bounds-check dev_idx (defensive; host should never produce OOB).
-    if (e.dev_idx >= num_devs) {
+    if (dev_idx >= num_devs) {
         if (s) { s->result = 1; }  // treat as resolve failure
         return;
     }
 
-    const DeviceTargetHandle* h = dev_table[e.dev_idx];
+    const DeviceTargetHandle* h = dev_table[dev_idx];
 
     // Round 16 S6 (REQUIRED 0): kernel single-path — ALWAYS read
     // prp1/prp2/data_length from the GPU-resident AddressDescriptor.
-    const AddressDescriptor* desc = e.prp_entry;
-    if (e.direction == 0) {
-        submit_read_one(h, desc->prp1, desc->prp2, e.shard_offset, desc->data_length,
+    if (direction == 0) {
+        submit_read_one(h, desc->prp1, desc->prp2, shard_offset, desc->data_length,
                         s, cq_poll_budget, inject_flag, t);
     } else {
-        submit_write_one(h, desc->prp1, desc->prp2, e.shard_offset, desc->data_length,
+        submit_write_one(h, desc->prp1, desc->prp2, shard_offset, desc->data_length,
                          s, cq_poll_budget, inject_flag, t);
     }
 }
@@ -184,7 +188,7 @@ void fused_submit_kernel_pool(const StripedDeviceSubmitEntry* entries,
     if (tid >= total_workers) return;
 
     for (;;) {
-        const std::uint32_t idx = atomicAdd(next_task, 1u);
+        const std::uint32_t idx = TUTTI_ATOMIC_ADD(next_task, 1u);
         if (idx >= count) {
             // Every worker ends with exactly one failing add, so the cursor
             // stops at count + total_workers. The worker whose add returned
@@ -192,26 +196,29 @@ void fused_submit_kernel_pool(const StripedDeviceSubmitEntry* entries,
             // cursor for the next launch on this arena slot, which replaces
             // a per-launch cudaMemsetAsync (that memset is a kernel and has
             // to wait for a free SM like any other).
-            if (idx == count + total_workers - 1u) atomicExch(next_task, 0u);
+            if (idx == count + total_workers - 1u) TUTTI_ATOMIC_EXCH(next_task, 0u);
             return;
         }
 
-        const StripedDeviceSubmitEntry e = entries[idx];
+        // -O0 codegen: read fields individually; a struct copy emits memcpy.
+        const std::uint32_t dev_idx = entries[idx].dev_idx;
+        const std::uint32_t direction = entries[idx].direction;
+        const std::uint64_t shard_offset = entries[idx].shard_offset;
+        const AddressDescriptor* desc = entries[idx].prp_entry;
         EntryCompletionStatus* s = status ? &status[idx] : nullptr;
         unsigned long long* t = timing ? timing + 4u * idx : nullptr;
 
-        if (e.dev_idx >= num_devs) {
+        if (dev_idx >= num_devs) {
             if (s) { s->result = 1; s->nvme_status_dword3 = 0; }  // resolve failure
             continue;
         }
 
-        const DeviceTargetHandle* h = dev_table[e.dev_idx];
-        const AddressDescriptor* desc = e.prp_entry;
-        if (e.direction == 0) {
-            submit_read_one(h, desc->prp1, desc->prp2, e.shard_offset, desc->data_length,
+        const DeviceTargetHandle* h = dev_table[dev_idx];
+        if (direction == 0) {
+            submit_read_one(h, desc->prp1, desc->prp2, shard_offset, desc->data_length,
                             s, cq_poll_budget, inject_flag, t);
         } else {
-            submit_write_one(h, desc->prp1, desc->prp2, e.shard_offset, desc->data_length,
+            submit_write_one(h, desc->prp1, desc->prp2, shard_offset, desc->data_length,
                              s, cq_poll_budget, inject_flag, t);
         }
     }
