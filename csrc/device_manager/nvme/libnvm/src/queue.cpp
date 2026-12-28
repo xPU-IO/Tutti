@@ -6,7 +6,11 @@
 #include <time.h>
 #include "regs.h"
 #include "lib_util.h"
+#if defined(TUTTI_USE_COREX)
+#include <tutti/gpu_vendor/corex_atomic.h>
+#else
 #include <cuda/atomic>
+#endif
 
 
 

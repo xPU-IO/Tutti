@@ -2,30 +2,32 @@
 # the running kernel and the NVIDIA P2P API.
 
 set(TUTTI_P2P_BACKEND "" CACHE STRING
-    "SNVMe peer-memory backend: nvidia|metax (empty selects from TUTTI_ACCELERATOR)")
+    "SNVMe peer-memory backend: nvidia|metax|iluvatar (empty selects from TUTTI_ACCELERATOR)")
 if(NOT TUTTI_P2P_BACKEND)
     if(TUTTI_ACCELERATOR STREQUAL "CUDA")
         set(_snvme_default_backend nvidia)
     elseif(TUTTI_ACCELERATOR STREQUAL "MUSA" OR
            TUTTI_ACCELERATOR STREQUAL "MACA")
         set(_snvme_default_backend metax)
+    elseif(TUTTI_ACCELERATOR STREQUAL "COREX")
+        set(_snvme_default_backend iluvatar)
     else()
         message(FATAL_ERROR
             "No SNVMe P2P backend default exists for accelerator "
             "'${TUTTI_ACCELERATOR}'. Set -DTUTTI_P2P_BACKEND=<backend>.")
     endif()
     set(TUTTI_P2P_BACKEND "${_snvme_default_backend}" CACHE STRING
-        "SNVMe peer-memory backend: nvidia|metax" FORCE)
+        "SNVMe peer-memory backend: nvidia|metax|iluvatar" FORCE)
 endif()
 string(TOLOWER "${TUTTI_P2P_BACKEND}" _snvme_backend)
-if(NOT _snvme_backend MATCHES "^(nvidia|metax)$")
+if(NOT _snvme_backend MATCHES "^(nvidia|metax|iluvatar)$")
     message(FATAL_ERROR
         "TUTTI_P2P_BACKEND='${TUTTI_P2P_BACKEND}' is unsupported. "
-        "Supported backends: nvidia, metax")
+        "Supported backends: nvidia, metax, iluvatar")
 endif()
 set(TUTTI_P2P_BACKEND "${_snvme_backend}" CACHE STRING
-    "SNVMe peer-memory backend: nvidia|metax" FORCE)
-set_property(CACHE TUTTI_P2P_BACKEND PROPERTY STRINGS nvidia metax)
+    "SNVMe peer-memory backend: nvidia|metax|iluvatar" FORCE)
+set_property(CACHE TUTTI_P2P_BACKEND PROPERTY STRINGS nvidia metax iluvatar)
 
 set(SNVME_P2P_INCLUDE_DIR "" CACHE PATH
     "Directory containing the selected backend's P2P header")
@@ -79,6 +81,11 @@ if(TUTTI_P2P_BACKEND STREQUAL "nvidia")
         get_filename_component(_vendor_hint "${_vendor_header}" DIRECTORY)
         list(APPEND _snvme_vendor_hints "${_vendor_hint}")
     endforeach()
+elseif(TUTTI_P2P_BACKEND STREQUAL "iluvatar")
+    # The CoreX P2P API is resolved at module load with __symbol_get(), so no
+    # vendor header is needed at build time.
+    set(_snvme_backend_header "")
+    set(_snvme_p2p_include "")
 else()
     set(_snvme_vendor_hints
         "${MUSA_INCLUDE_DIR}"
@@ -88,7 +95,9 @@ else()
         "/opt/maca/include")
 endif()
 
-if(SNVME_P2P_INCLUDE_DIR)
+if(TUTTI_P2P_BACKEND STREQUAL "iluvatar")
+    set(_snvme_p2p_include "")
+elseif(SNVME_P2P_INCLUDE_DIR)
     if(NOT EXISTS "${SNVME_P2P_INCLUDE_DIR}/${_snvme_backend_header}")
         message(FATAL_ERROR
             "SNVME_P2P_INCLUDE_DIR='${SNVME_P2P_INCLUDE_DIR}' does not contain "
@@ -105,7 +114,7 @@ else()
     set(_snvme_p2p_include "${_snvme_metax_include}")
 endif()
 
-if(NOT _snvme_p2p_include)
+if(NOT TUTTI_P2P_BACKEND STREQUAL "iluvatar" AND NOT _snvme_p2p_include)
     message(FATAL_ERROR
         "${_snvme_backend_header} was not found for SNVMe backend "
         "'${TUTTI_P2P_BACKEND}'. Set -DSNVME_P2P_INCLUDE_DIR=<header-directory>.")
@@ -113,7 +122,10 @@ endif()
 
 set(module_output "${CMAKE_BINARY_DIR}/module")
 set(module_ccflags
-    "-I${TUTTI_SOURCE_DIR}/device_manager/nvme/libnvm/include -I${_snvme_p2p_include}")
+    "-I${TUTTI_SOURCE_DIR}/device_manager/nvme/libnvm/include")
+if(_snvme_p2p_include)
+    string(APPEND module_ccflags " -I${_snvme_p2p_include}")
+endif()
 configure_file("${module_root}/Makefile.in" "${module_output}/Makefile" @ONLY)
 
 find_program(SNVME_MAKE_EXECUTABLE NAMES gmake make REQUIRED)

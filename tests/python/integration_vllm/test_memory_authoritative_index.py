@@ -197,7 +197,8 @@ def test_io_profile_reports_aggregate_bandwidth_and_overlap(caplog, scheduler):
     scheduler._profile_window_bytes = TP_SIZE * 1_000_000_000
     scheduler._profile_window_ops = TP_SIZE * 800
     scheduler._health_last_ns = 9_000_000_000
-    scheduler._log_io_profile(10_000_000_000)
+    with caplog.at_level("INFO", logger="vllm.tutti.connector"):
+        scheduler._log_io_profile(10_000_000_000)
     line = next(record.message for record in caplog.records
                 if "[tutti] io-profile" in record.message)
     assert "effective_gbps=4.000" in line

@@ -1480,7 +1480,7 @@ private:
     static Result<int> backend_device_count_() {
 #if defined(TUTTI_USE_HOST)
         return 0;
-#elif defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_MUSA) || defined(TUTTI_USE_MACA)
+#elif defined(TUTTI_USE_ACCELERATOR)
         int count = 0;
         const auto error = cudaGetDeviceCount(&count);
         if (error != cudaSuccess) {
@@ -1497,7 +1497,7 @@ private:
     }
 
     Result<DeviceInfo> discover_device_(int accel_id) const {
-#if defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_MUSA) || defined(TUTTI_USE_MACA)
+#if defined(TUTTI_USE_ACCELERATOR)
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, accel_id) != cudaSuccess) {
             return Result<DeviceInfo>::Failure(
@@ -1665,7 +1665,7 @@ private:
         (void)address;
         return Status(StatusCode::UNSUPPORTED,
                       "HOST profile cannot query accelerator pointer ownership");
-#elif defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_MUSA) || defined(TUTTI_USE_MACA)
+#elif defined(TUTTI_USE_ACCELERATOR)
         if (address == nullptr) {
             return Status(StatusCode::INVALID_ARGUMENT,
                           "accelerator pointer must be non-null");
@@ -1677,7 +1677,7 @@ private:
                           "accelerator pointer ownership query failed: " +
                           std::string(cudaGetErrorString(error)));
         }
-#if defined(TUTTI_USE_CUDA)
+#if defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_COREX)
         if (attributes.type != cudaMemoryTypeDevice &&
             attributes.type != cudaMemoryTypeManaged) {
             return Status(StatusCode::INVALID_ARGUMENT,

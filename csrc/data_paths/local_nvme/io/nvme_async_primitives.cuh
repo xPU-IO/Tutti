@@ -54,6 +54,9 @@ struct CompletionTables {
 };
 
 // cid_owner entry: {slot:16 | low 16 bits of batch_id:16 | entry:32}.
+// host+device: CoreX clang has no --expt-relaxed-constexpr, so a host-only
+// constexpr cannot be called from the device submit path.
+TUTTI_HOST TUTTI_DEVICE
 inline constexpr unsigned long long pack_owner(std::uint32_t slot,
                                                std::uint32_t batch_id,
                                                std::uint32_t entry) {
@@ -80,6 +83,10 @@ TUTTI_DEVICE TUTTI_FORCEINLINE void write_doorbell(volatile std::uint32_t* db,
 #if defined(TUTTI_USE_MACA)
     __threadfence_system();
     *db = value;
+#elif defined(TUTTI_USE_COREX)
+    // No PTX / membar.sys on ivcore; volatile store is kop=1 (L2 bypass).
+    __threadfence();
+    *db = value;
 #else
     asm volatile("st.mmio.relaxed.sys.global.u32 [%0], %1;" ::"l"(db), "r"(value) : "memory");
 #endif
@@ -91,12 +98,13 @@ TUTTI_DEVICE TUTTI_FORCEINLINE void write_doorbell(volatile std::uint32_t* db,
 TUTTI_DEVICE TUTTI_FORCEINLINE void finish_entry(const CompletionTables& t,
                                                  std::uint32_t slot) {
     __threadfence();
-    const unsigned int before = atomicSub(&t.slots[slot].pending_entries, 1u);
+    const unsigned int before =
+        TUTTI_ATOMIC_SUB(&t.slots[slot].pending_entries, 1u);
     if (before == 1u) {
         __threadfence();
         const std::uint32_t batch_id =
             *reinterpret_cast<volatile std::uint32_t*>(&t.slots[slot].batch_id);
-        atomicExch(&t.finished_batch_id[slot], batch_id);
+        TUTTI_ATOMIC_EXCH(&t.finished_batch_id[slot], batch_id);
         __threadfence_system();
         *reinterpret_cast<volatile std::uint32_t*>(&t.finished_batch_id_host[slot]) = batch_id;
     }
@@ -171,18 +179,34 @@ TUTTI_DEVICE inline std::uint32_t drain_completions(const CompletionTables& t,
 // sq_enqueue (nvm_parallel_queue.h) with one difference: every wait for a
 // free position drains this queue first instead of relying on other threads
 // that wait for their own completions (there are none in this mode).
-TUTTI_DEVICE inline void sq_enqueue_or_drain(const CompletionTables& t,
-                                             std::uint32_t queue_index,
-                                             nvm_queue_t* sq,
-                                             nvm_cmd_t* cmd) {
+// Returns NVM_WAIT_OK or the NVM_WAIT_* code that expired (bounded waits, so
+// one lost completion cannot park the kernel forever).
+TUTTI_DEVICE inline std::uint32_t sq_enqueue_or_drain(const CompletionTables& t,
+                                                      std::uint32_t queue_index,
+                                                      nvm_queue_t* sq,
+                                                      nvm_cmd_t* cmd,
+                                                      NvmWaitDiag* diag) {
     const std::uint32_t ticket = sq->in_ticket.fetch_add(1, cuda::memory_order_relaxed);
     const std::uint32_t pos = ticket & sq->qs_minus_1;
     const std::uint64_t id = get_id(ticket, sq->qs_log2);
 
+    const unsigned long long start = nvm_wait_clock();
     unsigned int ns = 8;
     while (sq->tickets[pos].val.load(cuda::memory_order_acquire) != id) {
         drain_completions(t, queue_index, 64);
         backoff(ns);
+        if (nvm_wait_clock() - start > NVM_WAIT_BUDGET_TICKS) {
+            if (diag) {
+                diag->site = NVM_WAIT_SQ_TICKET;
+                diag->a = ticket;
+                diag->b = (std::uint32_t)id;
+                diag->c = sq->tickets[pos].val.load(cuda::memory_order_relaxed);
+                diag->d = sq->head.load(cuda::memory_order_relaxed);
+                diag->e = sq->tail.load(cuda::memory_order_relaxed);
+                diag->f = sq->in_ticket.load(cuda::memory_order_relaxed);
+            }
+            return NVM_WAIT_SQ_TICKET;
+        }
     }
 
     copy_type* queue_loc = (copy_type*)(((nvm_cmd_t*)sq->vaddr) + pos);
@@ -213,9 +237,20 @@ TUTTI_DEVICE inline void sq_enqueue_or_drain(const CompletionTables& t,
             // The tail cannot pass the controller's head: free positions.
             drain_completions(t, queue_index, 64);
             backoff(ns);
+            if (nvm_wait_clock() - start > NVM_WAIT_BUDGET_TICKS) {
+                if (diag) {
+                    diag->site = NVM_WAIT_SQ_TAIL;
+                    diag->a = pos;
+                    diag->b = sq->tail_mark[pos].val.load(cuda::memory_order_relaxed);
+                    diag->c = sq->tail.load(cuda::memory_order_relaxed);
+                    diag->d = sq->head.load(cuda::memory_order_relaxed);
+                }
+                return NVM_WAIT_SQ_TAIL;
+            }
         }
     }
     sq->tickets[pos].val.fetch_add(1, cuda::memory_order_acq_rel);
+    return NVM_WAIT_OK;
 }
 
 // Global index (into t.queues / cid_owner) of queue `local` of the device
@@ -260,7 +295,16 @@ TUTTI_DEVICE inline void submit_no_wait(const CompletionTables& t,
     QueuePair* qp = &h->d_qps[local];
     nvm_cmd_t cmd;
     nvm_cmd_clear(&cmd);
-    const std::uint16_t cid = get_cid(&qp->sq);
+    std::uint16_t cid = 0;
+    if (!get_cid(&qp->sq, &cid)) {
+        // All command ids are locked: the queue is wedged. Report instead of
+        // spinning in get_cid forever (the batch would never finish).
+        status->result = 4;
+        status->dbg_site = NVM_WAIT_CID;
+        status->dbg_qidx = queue_index;
+        finish_entry(t, slot);
+        return;
+    }
     nvm_cmd_header(&cmd, cid, opcode, qp->nvmNamespace);
     nvm_cmd_data_ptr(&cmd, prp1, prp2);
     nvm_cmd_rw_blks(&cmd, starting_lba, n_blocks);
@@ -270,7 +314,21 @@ TUTTI_DEVICE inline void submit_no_wait(const CompletionTables& t,
         &t.cid_owner[static_cast<std::size_t>(queue_index) * kCidSpace + cid]) =
         pack_owner(slot, batch_id, entry);
     __threadfence();
-    sq_enqueue_or_drain(t, queue_index, &qp->sq, &cmd);
+    NvmWaitDiag diag;
+    diag.qidx = queue_index;
+    const std::uint32_t rc = sq_enqueue_or_drain(t, queue_index, &qp->sq, &cmd, &diag);
+    if (rc != NVM_WAIT_OK) {
+        status->result = 4;
+        status->dbg_site = rc;
+        status->dbg_qidx = queue_index;
+        status->dbg_a = diag.a;
+        status->dbg_b = diag.b;
+        status->dbg_c = diag.c;
+        status->dbg_d = diag.d;
+        status->dbg_e = diag.e;
+        status->dbg_f = diag.f;
+        finish_entry(t, slot);
+    }
 }
 
 } // namespace tutti::data_paths::local_nvme::async_io

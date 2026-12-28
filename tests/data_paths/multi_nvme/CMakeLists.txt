@@ -6,6 +6,11 @@
 
 cmake_minimum_required(VERSION 3.18)
 
+# Source properties are directory-scoped: .cu files must be marked as C++
+# here too, otherwise CMake drops them from the target and the link fails
+# with missing launch_dma_visible_fill/pattern symbols under COREX.
+tutti_mark_cu_sources()
+
 add_executable(tutti_striped_local_nvme_contract_test
     striped_local_nvme_contract_test.cpp
     fill_helper.cu

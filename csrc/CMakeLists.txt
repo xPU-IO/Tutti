@@ -31,6 +31,75 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# ---------------------------------------------------------------------------
+# CoreX: compile .cu sources as C++ with `-x ivcore`
+# ---------------------------------------------------------------------------
+# CoreX's clang has no CMake CUDA language support (its nvcc is a version
+# stub).  Treat .cu as a C++ extension and pass the ivcore language + the
+# corrected resource dir per source.  See csrc/cmake/accelerators/COREX.cmake.
+if(TUTTI_ACCELERATOR STREQUAL "COREX")
+    if(NOT DEFINED TUTTI_COREX_SDK)
+        set(TUTTI_COREX_SDK "/usr/local/corex-4.4.5.1")
+    endif()
+    set(CMAKE_CXX_SOURCE_FILE_EXTENSIONS
+        "${CMAKE_CXX_SOURCE_FILE_EXTENSIONS};cu")
+    file(GLOB_RECURSE _tutti_cu_sources CONFIGURE_DEPENDS
+        "${TUTTI_SOURCE_DIR}/*.cu")
+    # 2026-12-13: llc's Greedy Register Allocator crashes on submit_one_kernel
+    # at -O1/-O2, so that single translation unit stays at -O0. Every other
+    # .cu keeps the normal optimization level; the -O0 atomicrmw bug
+    # (PCSWAP SRF -> XID 22) is fixed in source by calling the NVVM atom
+    # intrinsics directly (corex_atomic.h / submit_one.cuh /
+    # nvme_async_primitives.cuh).
+    set(_tutti_corex_cu_options
+        "-std=c++17;-x;ivcore;-Xclang;-fno-cuda-host-device-constexpr")
+    set(_tutti_corex_cu_options_opt0 "${_tutti_corex_cu_options};-O0")
+    # 5.1.0 toolchain: the SDK root is a merged tree (ixdriver headers +
+    # local/corex nvvm/libdevice). clang cannot infer the CUDA install from
+    # the resource dir alone, so allow an explicit --cuda-path.
+    if(TUTTI_COREX_CUDA_PATH)
+        list(APPEND _tutti_corex_cu_options
+            "--cuda-path=${TUTTI_COREX_CUDA_PATH}")
+        list(APPEND _tutti_corex_cu_options_opt0
+            "--cuda-path=${TUTTI_COREX_CUDA_PATH}")
+    endif()
+    if(TUTTI_COREX_CLANG_RESOURCE_DIR AND
+       EXISTS "${TUTTI_COREX_CLANG_RESOURCE_DIR}")
+        list(INSERT _tutti_corex_cu_options 1
+            "-resource-dir=${TUTTI_COREX_CLANG_RESOURCE_DIR}")
+        list(INSERT _tutti_corex_cu_options_opt0 1
+            "-resource-dir=${TUTTI_COREX_CLANG_RESOURCE_DIR}")
+    endif()
+    # One place applies the ivcore options; both the csrc/ glob above and
+    # tutti_mark_cu_sources() call it so the two paths cannot drift.
+    function(_tutti_corex_apply_cu_options)
+        foreach(_tutti_cu IN LISTS ARGN)
+            if(_tutti_cu MATCHES "/io/submit_one\\.cu$")
+                set(_tutti_cu_opts "${_tutti_corex_cu_options_opt0}")
+            else()
+                set(_tutti_cu_opts "${_tutti_corex_cu_options}")
+            endif()
+            set_source_files_properties(${_tutti_cu} PROPERTIES
+                LANGUAGE CXX
+                COMPILE_OPTIONS "${_tutti_cu_opts}")
+        endforeach()
+    endfunction()
+    _tutti_corex_apply_cu_options(${_tutti_cu_sources})
+endif()
+
+# Mark this directory's .cu files as C++ sources.  Source properties are
+# directory-scoped, so every CMakeLists that owns .cu files must call this
+# (the compiler launcher adds `-x ivcore` for .cu).
+function(tutti_mark_cu_sources)
+    if(TUTTI_ACCELERATOR STREQUAL "COREX")
+        file(GLOB_RECURSE _tutti_cu_here CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/*.cu")
+        # Source properties are directory-scoped, so subdirectories must
+        # repeat the ivcore language + C++17 options set for csrc/.
+        _tutti_corex_apply_cu_options(${_tutti_cu_here})
+    endif()
+endfunction()
+
 # CUDA architecture (default to Ada/Hopper, override with -DCMAKE_CUDA_ARCHITECTURES)
 if(TUTTI_ACCELERATOR STREQUAL "CUDA")
     set(CMAKE_CUDA_STANDARD 17)
@@ -42,6 +111,10 @@ endif()
 
 # C++ flags
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
+
+# glibc < 2.34 keeps dlopen/dlclose in libdl; local_nvme resolves its backend
+# with dlopen, so make the platform dl library visible to every target.
+link_libraries(${CMAKE_DL_LIBS})
 set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -g -DDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O2")
 
@@ -286,6 +359,9 @@ if(TUTTI_BUILD_HARDWARE_STACK)
     elseif(TUTTI_ACCELERATOR STREQUAL "MUSA" OR TUTTI_ACCELERATOR STREQUAL "MACA")
         message(STATUS "Tutti: Using ${TUTTI_ACCELERATOR} profile "
                        "(SDK paths configured via cmake/accelerators/${TUTTI_ACCELERATOR}.cmake)")
+    elseif(TUTTI_ACCELERATOR STREQUAL "COREX")
+        message(STATUS "Tutti: Using COREX profile "
+                       "(SDK ${TUTTI_COREX_SDK}; .cu compiled with -x ivcore)")
     endif()
 
     # ---------------------------------------------------------------------------

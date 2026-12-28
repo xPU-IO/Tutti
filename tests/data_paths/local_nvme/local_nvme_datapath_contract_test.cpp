@@ -7547,7 +7547,7 @@ int main(int argc, char** argv) {
     // 86-87. Handle cache P0-1 regression (Round 16 S1)
     // =====================================================================
     {
-        const std::uint32_t kCudaDev = static_cast<std::uint32_t>(test_gpu);
+        const std::int32_t kCudaDev = static_cast<std::int32_t>(test_gpu);
         const std::uint32_t kNumQueues = 2;
         const std::uint32_t kBlockSize = 4096;
         const std::uint64_t io_size = kBlockSize * 4;

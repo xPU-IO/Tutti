@@ -1,3 +1,4 @@
+tutti_mark_cu_sources()
 # csrc/device_manager/nvme/nvmeservice/CMakeLists.txt
 # NVMeService: Cross-process daemon providing Level-1 queue arbitration
 #
@@ -11,10 +12,19 @@ cmake_minimum_required(VERSION 3.18)
 
 find_package(gRPC CONFIG REQUIRED)
 if(NOT TARGET protobuf::protoc)
+    # Prefer the package's own config (vcpkg/custom prefixes) so protobuf
+    # matches gRPC; fall back to module mode for distro packages (Ubuntu
+    # libprotobuf-dev) that ship no protobuf-config.cmake.
     find_package(Protobuf CONFIG QUIET)
     if(NOT Protobuf_FOUND)
+        find_package(Protobuf QUIET)
+    endif()
+    if(NOT Protobuf_FOUND)
         tutti_enable_vcpkg_fallback()
-        find_package(Protobuf CONFIG REQUIRED)
+        find_package(Protobuf CONFIG QUIET)
+        if(NOT Protobuf_FOUND)
+            find_package(Protobuf REQUIRED)
+        endif()
     endif()
 endif()
 
@@ -28,7 +38,7 @@ else()
 endif()
 
 # gRPC C++ plugin
-get_target_property(GRPC_CPP_PLUGIN_LOCATION gRPC::grpc_cpp_plugin LOCATION)
+set(GRPC_CPP_PLUGIN_LOCATION "$<TARGET_FILE:gRPC::grpc_cpp_plugin>")
 
 # =============================================================================
 # Protobuf/gRPC Code Generation

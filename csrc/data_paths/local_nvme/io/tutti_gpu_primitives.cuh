@@ -130,6 +130,8 @@
 #define TUTTI_SYNC_THREADS        __syncthreads()
 #define TUTTI_ATOMIC_ADD(ptr,v)   atomicAdd((ptr),(v))
 #define TUTTI_ATOMIC_CAS(ptr,exp,des) atomicCAS((ptr),(exp),(des))
+#define TUTTI_ATOMIC_EXCH(ptr,v)  atomicExch((ptr),(v))
+#define TUTTI_ATOMIC_SUB(ptr,v)   atomicSub((ptr),(v))
 #define TUTTI_SHFL_SYNC(mask,val,src,lane) __shfl_sync((mask),(val),(src),(lane))
 #define TUTTI_BALLOT_SYNC(mask,pred)       __ballot_sync((mask),(pred))
 #define TUTTI_NANOSLEEP(ns)       __nanosleep((ns))
@@ -144,6 +146,13 @@ __device__ __forceinline__ unsigned long long tutti_globaltimer_ns_() {
     return t;
 }
 #define TUTTI_GLOBALTIMER_NS()   tutti_globaltimer_ns_()
+
+#elif defined(TUTTI_USE_COREX)
+
+// --- CoreX (Iluvatar ivcore11): CUDA-like keywords, two semantic gaps ----
+// The vendor header documents both gaps (system-scope fence unavailable;
+// no %globaltimer) and maps them to device-scope replacements.
+#include <tutti/gpu_vendor/iluvatar_primitives.h>
 
 #elif defined(TUTTI_USE_MUSA)
 
@@ -192,6 +201,8 @@ See doc/gpu-porting-guide.md (kernel primitives macro layer)."
 #define TUTTI_SYNC_THREADS        ((void)0)
 #define TUTTI_ATOMIC_ADD(ptr,v)   ((void)(ptr),(void)(v))
 #define TUTTI_ATOMIC_CAS(ptr,exp,des) ((void)(ptr),(void)(exp),(void)(des))
+#define TUTTI_ATOMIC_EXCH(ptr,v)  ((void)(ptr),(void)(v))
+#define TUTTI_ATOMIC_SUB(ptr,v)   ((void)(ptr),(void)(v))
 #define TUTTI_SHFL_SYNC(mask,val,src,lane) ((void)(mask),(void)(val),(void)(src),(void)(lane),0)
 #define TUTTI_BALLOT_SYNC(mask,pred)       ((void)(mask),(void)(pred),0u)
 #define TUTTI_NANOSLEEP(ns)       ((void)(ns))

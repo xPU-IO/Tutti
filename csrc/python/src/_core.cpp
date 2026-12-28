@@ -106,6 +106,7 @@ const char* failure_kind_str(tutti::IoFailureKind kind) {
         case tutti::IoFailureKind::NONE: return "NONE";
         case tutti::IoFailureKind::RESOLVE_LBA: return "RESOLVE_LBA";
         case tutti::IoFailureKind::CQ_TIMEOUT: return "CQ_TIMEOUT";
+        case tutti::IoFailureKind::QUEUE_WAIT_TIMEOUT: return "QUEUE_WAIT_TIMEOUT";
         case tutti::IoFailureKind::NVME_CQ_ERROR: return "NVME_CQ_ERROR";
         case tutti::IoFailureKind::CUDA_QUERY_ERROR: return "CUDA_QUERY_ERROR";
         case tutti::IoFailureKind::STATUS_D2H_ERROR: return "STATUS_D2H_ERROR";

@@ -32,7 +32,7 @@ Result<T> failure(Status status) {
 Result<int> default_accelerator_device_count() {
 #if defined(TUTTI_USE_HOST)
     return Result<int>::Success(0);
-#elif defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_MUSA) || defined(TUTTI_USE_MACA)
+#elif defined(TUTTI_USE_ACCELERATOR)
     int count = 0;
     const auto result = cudaGetDeviceCount(&count);
     if (result != cudaSuccess) {

@@ -66,6 +66,13 @@ def cmake_cache_value(build_dir, name):
 
 def resolve_cuda_root(build_dir):
     """Prefer the exact toolkit used by the tutti build (from CMakeCache)."""
+    if cmake_cache_value(build_dir, "TUTTI_ACCELERATOR") == "COREX":
+        # CoreX has no CUDAToolkit; the SDK cache entry carries cuda.h and
+        # libcudart. Fall back to the libcudart dir before trying /usr/local/cuda.
+        for name in ("TUTTI_COREX_SDK", "TUTTI_COREX_LIBCUDART_DIR"):
+            sdk = cmake_cache_value(build_dir, name)
+            if sdk:
+                return sdk
     toolkit_root = cmake_cache_value(build_dir, "CUDAToolkit_ROOT")
     if toolkit_root:
         return toolkit_root
@@ -77,7 +84,7 @@ def resolve_cuda_root(build_dir):
 
 def resolve_accelerator_profile(build_dir):
     profile = cmake_cache_value(build_dir, "TUTTI_ACCELERATOR")
-    if profile not in {"CUDA", "MUSA", "MACA"}:
+    if profile not in {"CUDA", "MUSA", "MACA", "COREX"}:
         die(
             "unsupported or missing TUTTI_ACCELERATOR in %s/CMakeCache.txt: %r"
             % (build_dir, profile)

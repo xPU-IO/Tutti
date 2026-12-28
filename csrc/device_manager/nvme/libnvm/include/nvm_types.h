@@ -30,7 +30,7 @@
  * still be compiled under nvcc -- this gate just makes the header
  * usable for binary-layout consumers (size, offset, ioctl pointers).
  */
-#if defined(__CUDACC__)
+#if defined(__CUDACC__) || defined(TUTTI_USE_COREX)
   #include <tutti/cuda_like.h>
   typedef cuda::atomic<uint32_t, cuda::thread_scope_device> nvm_atomic_u32_dev_t;
   typedef cuda::atomic<uint32_t, cuda::thread_scope_system> nvm_atomic_u32_sys_t;
@@ -174,7 +174,24 @@ typedef struct
     volatile uint32_t*      db;             // Pointer to doorbell register (NB! write only)
     volatile void*          vaddr;          // Virtual address to start of queue memory
     uint64_t                ioaddr;         // Physical/IO address to start of queue memory
+    // CQ orphan reclamation (CoreX): absolute index of the unclaimed but
+    // written completion currently blocking the head, and the clock64 tick
+    // when it was first observed. Guarded by head_lock. Volatile: written by
+    // one SM and read by another; a cached L1 line would hide the update
+    // (CoreX L1 is not coherent across SMs).
+    volatile uint32_t       orphan_abs;
+    volatile uint32_t       orphan_since;
+    // Recently retired orphan completions: {cid, dword3, dword2} triples.
+    // A poller that arrives after its completion was reclaimed as an orphan
+    // can still recover the result instead of failing (CoreX only).
+    volatile uint32_t*      retired;
+    volatile uint32_t       retired_head;
+    // Count of completions reclaimed by the orphan sweeper (diagnostics: a
+    // burst here is the fingerprint of owners that never claim).
+    volatile uint32_t       orphan_retired;
 } nvm_queue_t;
+
+#define NVM_RETIRED_RING 64u
 
 
 

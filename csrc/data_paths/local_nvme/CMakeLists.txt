@@ -1,3 +1,4 @@
+tutti_mark_cu_sources()
 # csrc/data_paths/local_nvme/CMakeLists.txt
 #
 # Private DataPath target: LocalNvmeDataPath with CUDA + libnvm.

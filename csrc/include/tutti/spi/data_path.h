@@ -293,6 +293,7 @@ enum class IoFailureKind : std::uint8_t {
     CUDA_QUERY_ERROR,
     STATUS_D2H_ERROR,
     UNKNOWN,
+    QUEUE_WAIT_TIMEOUT,  // a submission/dequeue wait expired (see raw_cq_status)
 };
 
 // REQUEST_INDICES refers to the request array passed to the corresponding

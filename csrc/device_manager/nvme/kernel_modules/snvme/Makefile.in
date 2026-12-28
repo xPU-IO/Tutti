@@ -65,8 +65,8 @@ snvme-core-$(CONFIG_BLK_DEV_ZONED)   += $(BL)/zns.o
 snvme-core-$(CONFIG_NVME_HWMON)      += $(BL)/hwmon.o
 
 # --- snvme.ko: PCI transport + the shared snvme private code ---
-# peer_memory/ contains one .c per GPU P2P backend (nvidia/metax).
-# Select at build time:  make TUTTI_P2P_BACKEND=nvidia (or metax)
+# peer_memory/ contains one .c per GPU P2P backend (nvidia/metax/iluvatar).
+# Select at build time:  make TUTTI_P2P_BACKEND=nvidia (or metax/iluvatar)
 TUTTI_P2P_BACKEND ?= nvidia
 snvme-objs := peer_memory/$(TUTTI_P2P_BACKEND).o compat/compat.o list.o ctrl.o \
 	      map.o snvm_control.o snvm_dev_ioctl.o snvm_qgroup.o $(BL)/pci.o

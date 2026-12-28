@@ -72,6 +72,7 @@ IoFailureKind completion_failure_kind(std::uint32_t result) {
     switch (result) {
         case 1: return IoFailureKind::RESOLVE_LBA;
         case 2: return IoFailureKind::CQ_TIMEOUT;
+        case 4: return IoFailureKind::QUEUE_WAIT_TIMEOUT;
         case 3: return IoFailureKind::NVME_CQ_ERROR;
         default: return IoFailureKind::UNKNOWN;
     }
@@ -990,7 +991,7 @@ Result<DataPathMemory> StripedDataPath::register_memory_impl_(
     return Result<DataPathMemory>::Failure(
         Status(StatusCode::UNSUPPORTED,
                "HOST profile has no device memory"));
-#elif defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_MUSA) || defined(TUTTI_USE_MACA)
+#elif defined(TUTTI_USE_ACCELERATOR)
     cudaPointerAttributes attributes{};
     const cudaError_t pointer_error =
         cudaPointerGetAttributes(&attributes, view.base);
@@ -1000,7 +1001,7 @@ Result<DataPathMemory> StripedDataPath::register_memory_impl_(
                    "pointer ownership query failed: " +
                    std::string(cudaGetErrorString(pointer_error))));
     }
-#if defined(TUTTI_USE_CUDA)
+#if defined(TUTTI_USE_CUDA) || defined(TUTTI_USE_COREX)
     if (attributes.type != cudaMemoryTypeDevice &&
         attributes.type != cudaMemoryTypeManaged) {
         return Result<DataPathMemory>::Failure(
@@ -2035,6 +2036,7 @@ void StripedDataPath::aggregate_completion_status_(OpEntry& op) {
     std::uint32_t first_failed_entry = UINT32_MAX;
     std::uint32_t first_failure_result = 0;
     std::uint32_t first_raw_cq_status = 0;
+    unsigned wait_diag_logged = 0;
 
     for (std::uint32_t i = 0; i < op.entry_count; ++i) {
         const auto& s = h_status[i];
@@ -2047,7 +2049,21 @@ void StripedDataPath::aggregate_completion_status_(OpEntry& op) {
                 first_failure_result = s.result;
                 first_raw_cq_status = s.nvme_status_dword3;
             }
-            if (s.result == 2) op.has_timeout = true;
+            if (s.result == 2 || s.result == 4) op.has_timeout = true;
+            // Bounded-wait diagnostics: the kernel used to spin forever on a
+            // jammed queue; it now reports which wait expired. Only the first
+            // few entries are printed (they all carry the same queue state).
+            if ((s.result == 2 || s.result == 4) && wait_diag_logged < 8) {
+                std::fprintf(stderr,
+                    "[tutti] IO_WAIT_EXPIRED entry=%u result=%u site=%u q=%u "
+                    "a=%u b=%u c=%u d=%u e=%u f=%u g=%u h=%u i=%u j=%u "
+                    "k=%u l=%u m=%u n=%u\n",
+                    i, s.result, s.dbg_site, s.dbg_qidx, s.dbg_a, s.dbg_b,
+                    s.dbg_c, s.dbg_d, s.dbg_e, s.dbg_f,
+                    s.dbg_g, s.dbg_h, s.dbg_i, s.dbg_j,
+                    s.dbg_k, s.dbg_l, s.dbg_m, s.dbg_n);
+                ++wait_diag_logged;
+            }
             if (first_error.empty()) {
                 first_error = "entry " + std::to_string(i) + ": result " +
                              std::to_string(s.result);

@@ -217,8 +217,16 @@ static void test_null_errors() {
     err = cudaMallocHost(nullptr, 1024);
     CHECK(err != cudaSuccess, "cudaMallocHost(nullptr) should fail");
 
+#if defined(TUTTI_USE_COREX)
+    // CoreX's CIXStreamManager::CreateIXStream dereferences a null out-pointer
+    // and segfaults instead of returning cudaErrorInvalidValue.  Record the
+    // platform defect and skip the probe.
+    printf("  SKIP: cudaStreamCreate(nullptr) segfaults on CoreX "
+           "(runtime defect, not a Tutti regression)\n");
+#else
     err = cudaStreamCreate(nullptr);
     CHECK(err != cudaSuccess, "cudaStreamCreate(nullptr) should fail");
+#endif
 
     err = cudaEventCreate(nullptr);
     CHECK(err != cudaSuccess, "cudaEventCreate(nullptr) should fail");
@@ -491,14 +499,17 @@ static void test_profile_macro() {
     #error "Both TUTTI_USE_CUDA and TUTTI_USE_HOST defined — contract violation"
 #endif
 
-#if !defined(TUTTI_USE_CUDA) && !defined(TUTTI_USE_HOST)
-    #error "Neither TUTTI_USE_CUDA nor TUTTI_USE_HOST defined — contract violation"
+#if !defined(TUTTI_USE_CUDA) && !defined(TUTTI_USE_HOST) && !defined(TUTTI_USE_COREX)
+    #error "Neither TUTTI_USE_CUDA, TUTTI_USE_COREX, nor TUTTI_USE_HOST defined — contract violation"
 #endif
 
     // Report which profile is active.
 #if defined(TUTTI_USE_CUDA)
     printf("  active profile: CUDA (TUTTI_USE_CUDA=1)\n");
     CHECK(true, "exactly one profile macro defined (CUDA)");
+#elif defined(TUTTI_USE_COREX)
+    printf("  active profile: COREX (TUTTI_USE_COREX=1)\n");
+    CHECK(true, "exactly one profile macro defined (COREX)");
 #elif defined(TUTTI_USE_HOST)
     printf("  active profile: HOST (TUTTI_USE_HOST=1)\n");
     CHECK(true, "exactly one profile macro defined (HOST)");

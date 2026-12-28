@@ -1,3 +1,4 @@
+tutti_mark_cu_sources()
 # csrc/device_manager/nvme/libnvm/CMakeLists.txt
 # libnvm: User-space NVMe queue library wrapping snvme kernel module
 #
